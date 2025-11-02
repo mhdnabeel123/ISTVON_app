@@ -1,0 +1,225 @@
+{% extends "base.html" %}
+
+{% block head %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='chat_style.css') }}">
+{% endblock %}
+
+{% block content %}
+<div class="main-container">
+    <aside class="sidebar">
+        <a href="{{ url_for('new_chat') }}" class="new-chat-btn">
+            <i class="fa-solid fa-plus"></i> New Chat
+        </a>
+        <nav class="history-nav">
+            <p>History</p>
+            <ul>
+                {% for conv in conversations %}
+                <li>
+                    <a href="{{ url_for('conversation', conv_id=conv.id) }}" class="history-link {% if current_conv and current_conv.id == conv.id %}active{% endif %}">
+                        {{ conv.title }}
+                    </a>
+                </li>
+                {% endfor %}
+            </ul>
+        </nav>
+        <div class="sidebar-footer">
+            <a href="{{ url_for('logout') }}" class="logout-link">Log Out</a>
+        </div>
+    </aside>
+
+    <main class="chat-area">
+        <header class="chat-header">
+            <div class="brand">
+                <h1 class="brand-title">ISTVON Enhancer</h1>
+            </div>
+            <div class="header-actions">
+                <div id="mic-status" class="mic-status">Ready</div>
+                <button id="theme-toggle" class="icon-button" title="Toggle theme">
+                    <i class="fa-solid fa-moon"></i>
+                </button>
+            </div>
+        </header>
+
+        <div class="results-display">
+            {% if not current_conv %}
+                <div class="welcome-container">
+                    <h1 class="welcome-message">Start a new conversation</h1>
+                </div>
+            {% else %}
+                {% for prompt in current_conv.prompts %}
+                <div class="result-grid">
+                    <div class="prompt-box">
+                        <h2>Original Prompt</h2>
+                        <pre>{{ prompt.original_prompt }}</pre>
+                    </div>
+                    <div class="prompt-box">
+                        <h2>Generated ISTVON JSON</h2>
+                        <pre>{{ prompt.istvon_json }}</pre>
+                    </div>
+                </div>
+                {% endfor %}
+            {% endif %}
+        </div>
+
+        <div class="input-container">
+            <form method="post" enctype="multipart/form-data" action="{% if current_conv %}{{ url_for('conversation', conv_id=current_conv.id) }}{% else %}{{ url_for('start_new') }}{% endif %}" class="input-form">
+                <div class="input-area">
+                    <label class="icon-button upload-button" for="file-input" title="Upload file">
+                        <i class="fa-solid fa-paperclip"></i>
+                    </label>
+                    <input id="file-input" type="file" name="file" accept="image/*,.pdf,.docx,.txt" style="display:none;">
+
+                    <textarea name="prompt" id="prompt-textarea" rows="1" placeholder="Type your prompt here..."></textarea>
+
+                    <button type="button" id="voice-btn" class="icon-button voice-button" title="Record voice prompt">
+                        <i class="fa-solid fa-microphone"></i>
+                    </button>
+                    
+                    <button type="submit" class="icon-button submit-button" title="Submit">
+                        <i class="fa-solid fa-arrow-up"></i>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </main>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+
+    // --- DARK THEME LOGIC ---
+    const themeToggle = document.getElementById('theme-toggle');
+    const themeIcon = themeToggle.querySelector('i');
+    const currentTheme = localStorage.getItem('theme');
+
+    if (currentTheme) {
+        document.documentElement.setAttribute('data-theme', currentTheme);
+        if (currentTheme === 'dark') {
+            themeIcon.classList.replace('fa-moon', 'fa-sun');
+        }
+    }
+
+    themeToggle.addEventListener('click', () => {
+        let theme = document.documentElement.getAttribute('data-theme');
+        if (theme === 'dark') {
+            document.documentElement.setAttribute('data-theme', 'light');
+            localStorage.setItem('theme', 'light');
+            themeIcon.classList.replace('fa-sun', 'fa-moon');
+        } else {
+            document.documentElement.setAttribute('data-theme', 'dark');
+            localStorage.setItem('theme', 'dark');
+            themeIcon.classList.replace('fa-moon', 'fa-sun');
+        }
+    });
+
+
+    // --- MICROPHONE LOGIC ---
+    const micBtn = document.getElementById('voice-btn');
+    const micIcon = micBtn ? micBtn.querySelector('i') : null;
+    const textarea = document.getElementById('prompt-textarea');
+    const micStatus = document.getElementById('mic-status');
+
+    let mediaRecorder;
+    let audioChunks = [];
+    let isRecording = false;
+    let micStream = null; // store the MediaStream so we can stop tracks reliably
+
+    // File input auto-submit (keeps your design unchanged)
+    const fileInput = document.getElementById('file-input');
+    if (fileInput) {
+        fileInput.addEventListener('change', () => {
+            const form = fileInput.closest('form');
+            if (form) form.submit();
+        });
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (micStatus) micStatus.textContent = 'Mic Not Supported';
+        if (micBtn) micBtn.disabled = true;
+        // continue so other features still work
+    }
+
+    if (micBtn) micBtn.addEventListener('click', async () => {
+        if (!isRecording) {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                micStream = stream;
+                // choose a supported mime if possible
+                let options = undefined;
+                try {
+                    if (window.MediaRecorder && window.MediaRecorder.isTypeSupported) {
+                        const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'].find(m => window.MediaRecorder.isTypeSupported(m));
+                        if (mime) options = { mimeType: mime };
+                    }
+                } catch (e) { /* ignore */ }
+
+                mediaRecorder = new MediaRecorder(stream, options);
+                audioChunks = [];
+                mediaRecorder.ondataavailable = event => { if (event.data && event.data.size > 0) audioChunks.push(event.data); };
+                mediaRecorder.onstop = async () => {
+                    // assemble blob and send
+                    const blobType = audioChunks.length>0 ? (audioChunks[0].type || 'audio/webm') : 'audio/webm';
+                    const ext = blobType.includes('wav') ? 'wav' : (blobType.includes('ogg') ? 'ogg' : 'webm');
+                    const audioBlob = new Blob(audioChunks, { type: blobType });
+                    audioChunks = [];
+
+                    // Stop and release the stream tracks
+                    try { if (micStream) micStream.getTracks().forEach(t => t.stop()); } catch (e) { console.warn('Failed to stop tracks', e); }
+                    micStream = null;
+
+                    // update UI and upload
+                    if (micStatus) { micStatus.textContent = 'Uploading...'; micStatus.classList.remove('recording'); }
+                    if (micIcon) micIcon.classList.replace('fa-stop', 'fa-microphone');
+
+                    const formData = new FormData();
+                    formData.append('audio', audioBlob, `recording.${ext}`);
+
+                    try {
+                        const response = await fetch('/upload-audio', { method: 'POST', body: formData });
+                        if (!response.ok) throw new Error(`Server error: ${response.status}`);
+                        const data = await response.json();
+
+                        if (data.error) {
+                            console.error('Transcription error:', data.error);
+                            if (micStatus) micStatus.textContent = data.error;
+                        } else if (!data.transcript) {
+                            if (micStatus) micStatus.textContent = 'No transcription';
+                        } else {
+                            if (textarea) textarea.value = data.transcript;
+                            if (micStatus) micStatus.textContent = 'Ready';
+                        }
+                    } catch (err) {
+                        console.error('Error sending audio:', err);
+                        if (micStatus) micStatus.textContent = 'Upload Error';
+                    }
+                };
+
+                mediaRecorder.start();
+                isRecording = true;
+                if (micStatus) { micStatus.textContent = 'Recording...'; micStatus.classList.add('recording'); }
+                if (micIcon) micIcon.classList.replace('fa-microphone', 'fa-stop');
+                // auto-stop after 6s
+                setTimeout(() => {
+                    if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+                }, 6000);
+            } catch (err) {
+                console.error('Mic Error:', err);
+                if (micStatus) micStatus.textContent = 'Mic Permission Denied';
+            }
+        } else {
+            // user tapped to stop manually
+            try { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop(); } catch (e) { console.warn(e); }
+            isRecording = false;
+            if (micStatus) micStatus.textContent = 'Transcribing...';
+        }
+    });
+
+    // --- AUTO-RESIZE TEXTAREA ---
+    textarea.addEventListener('input', () => {
+        textarea.style.height = 'auto';
+        textarea.style.height = (textarea.scrollHeight) + 'px';
+    });
+});
+</script>
+
+{% endblock %}
